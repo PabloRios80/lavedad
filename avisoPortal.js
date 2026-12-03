@@ -59,7 +59,7 @@ function escHtml(s) {
 
 const VACIOS = new Set(["", "-", "no aplica", "no se realiza", "null"]);
 const esVacio = (v) => VACIOS.has(norm(v));
-const esPositivo = (v) => /^(positivo|reactivo|patologico|detectable|alterado|anormal)/.test(norm(v));
+const esPositivo = (v) => /^(positivo|reactivo|patologico|detectable|alterado|anormal|se verifica)/.test(norm(v));
 const esNegativo = (v) => /^(negativo|normal|no reactivo|no detectable)/.test(norm(v));
 const esPendiente = (v) => norm(v).startsWith("pendiente");
 
@@ -84,6 +84,19 @@ const HALLAZGOS = [
   ["osteoporosis", "obs_osteoporosis", "Osteoporosis"],
   ["aneurisma_aorta", "obs_aneurisma_aorta", "Aneurisma de aorta"],
 ];
+// Grupos de estudios. Un resultado positivo/patológico en un grupo "retenido" NO sale
+// por mail: queda para que lo decida el administrador (entrega con contención / derivación).
+// Se configura con AVISO_RETENER_GRUPOS (separado por comas). Por defecto: infecciosos,
+// oncologico y tamizaje. "otros" (ERC, osteoporosis, aneurisma) sale por mail salvo que se agregue.
+const GRUPOS_ESTUDIOS = {
+  infecciosos: ["vih", "hepatitis_b", "hepatitis_c", "its", "vdrl", "chagas"],
+  oncologico: ["cancer_cervico_pap", "cancer_mama_mamografia", "cancer_mama_eco_mamaria", "cancer_colon_colonoscopia", "prostata_psa"],
+  tamizaje: ["cancer_cervico_hpv", "somf"],
+  otros: ["erc", "osteoporosis", "aneurisma_aorta"],
+};
+const GRUPOS_RETENIDOS = () =>
+  (process.env.AVISO_RETENER_GRUPOS || "infecciosos,oncologico,tamizaje")
+    .split(",").map((g) => g.trim().toLowerCase()).filter((g) => GRUPOS_ESTUDIOS[g]);
 const CLINICOS_EXTRA = [
   "presion_arterial", "imc", "diabetes", "dislipemias", "tabaco",
   "actividad_fisica", "alimentacion_saludable", "depresion", "agudeza_visual",
@@ -116,9 +129,17 @@ function evaluarCierre(f, excepciones = []) {
   const reevaluable = [];
   const todos = [...SENSIBLES, ...HALLAZGOS];
 
-  // 1) Positivos sensibles: se entregan con contención, no por email automático.
-  for (const [campo, , nombre] of SENSIBLES) {
-    if (esPositivo(f[campo])) manual.push(`${nombre} positivo: entregar el resultado con contención del equipo`);
+  // 1) Positivos en grupos sensibles: los decide el administrador, no sale por email automático.
+  const retenidos = GRUPOS_RETENIDOS();
+  for (const [campo, , nombre] of todos) {
+    const grupo = Object.keys(GRUPOS_ESTUDIOS).find((g) => GRUPOS_ESTUDIOS[g].includes(campo));
+    if (retenidos.includes(grupo) && esPositivo(f[campo])) {
+      manual.push(
+        grupo === "infecciosos"
+          ? `${nombre} positivo: entregar el resultado con contención del equipo`
+          : `${nombre} positivo/patológico: lo decide el administrador`
+      );
+    }
   }
 
   // 2) Hallazgo patológico sin indicación escrita por el médico.
@@ -224,8 +245,13 @@ function armarEmail({ nombre, dni, password }) {
   const saludo = nombre ? `Hola ${escHtml(nombre)},` : "Hola,";
   const url = PORTAL_URL();
   const bloqueClave = password
-    ? `<p style="margin:16px 0;padding:14px;background:#f3f4f6;border-radius:8px;font-size:16px">
-         <b>Usuario (DNI):</b> ${escHtml(dni)}<br><b>Clave provisoria:</b> <span style="font-family:monospace;font-size:18px">${escHtml(password)}</span></p>
+    ? `<table role="presentation" style="margin:16px 0;padding:16px;background:#f3f4f6;border-radius:8px;font-size:16px;width:100%">
+         <tr><td style="padding:4px 0;color:#6b7280">Tu usuario es tu DNI:</td></tr>
+         <tr><td style="padding:0 0 12px;font-size:22px;font-weight:bold;font-family:monospace">${escHtml(dni)}</td></tr>
+         <tr><td style="padding:4px 0;color:#6b7280">Tu clave (copiala completa, con las letras y el guion):</td></tr>
+         <tr><td style="padding:0;font-size:24px;font-weight:bold;font-family:monospace;letter-spacing:1px">${escHtml(password)}</td></tr>
+       </table>
+       <p style="font-size:14px">&#128161; <b>Lo más fácil:</b> tocá y mantené la clave para copiarla y pegala en el portal. Si preferís escribirla, el número solo también funciona.</p>
        <p>Por tu seguridad, al ingresar te recomendamos cambiarla desde el botón <b>"Cambiar Clave"</b>.</p>`
     : `<p style="margin:16px 0;padding:14px;background:#f3f4f6;border-radius:8px;font-size:16px">
          Ingresá con tu <b>DNI</b> y la clave que ya tenés. Si no la recordás, escribinos y te generamos una nueva.</p>`;
@@ -238,7 +264,7 @@ function armarEmail({ nombre, dni, password }) {
     <p style="font-size:13px;color:#6b7280">Este mensaje no incluye resultados: tu información de salud solo se muestra al ingresar con tu clave. Si no esperabas este mensaje, ignoralo.</p>
     <p style="font-size:13px;color:#6b7280">Programa Día Preventivo IAPOS</p></div>`;
   const text = `${saludo.replace(/&[^;]+;/g, "")}\n\nTu equipo de salud finalizó tu Día Preventivo IAPOS. Ya podés ver tus resultados y recomendaciones en tu portal personal: ${url}\n\n` +
-    (password ? `Usuario (DNI): ${dni}\nClave provisoria: ${password}\nTe recomendamos cambiarla al ingresar.\n\n` : `Ingresá con tu DNI y la clave que ya tenés. Si no la recordás, escribinos.\n\n`) +
+    (password ? `Tu usuario es tu DNI: ${dni}\nTu clave (copiala completa, con las letras y el guion): ${password}\nSi preferís escribirla, el número solo también funciona.\nTe recomendamos cambiarla al ingresar.\n\n` : `Ingresá con tu DNI y la clave que ya tenés. Si no la recordás, escribinos.\n\n`) +
     `Este mensaje no incluye resultados. Programa Día Preventivo IAPOS.`;
   return { subject: "Tu Portal Personal de Salud ya está disponible - Día Preventivo IAPOS", html, text };
 }
@@ -282,12 +308,14 @@ async function procesarAviso(supabase, aviso, opts = {}) {
       .from("excepciones_practicas").select("descripcion_practica")
       .eq("dni", normDni(aviso.dni)).eq("estado", "aprobada");
     const ev = evaluarCierre(fila, (exc || []).map((x) => x.descripcion_practica));
-    if (!ev.ok) {
+    // Si un administrador liberó este aviso, su decisión reemplaza a los controles automáticos.
+    if (!ev.ok && !aviso.liberado_por) {
       const motivo = [...ev.manual, ...ev.reevaluable.map((m) => `PENDIENTE: ${m}`)].join(" | ");
       return await marcar(supabase, aviso.id, { estado: "retenido", motivo_retencion: motivo });
     }
 
-    const email = await buscarEmail(supabase, aviso.dni);
+    const emailManual = String(aviso.email_manual || "").trim().toLowerCase();
+    const email = EMAIL_RE.test(emailManual) ? emailManual : await buscarEmail(supabase, aviso.dni);
     if (!email) return await marcar(supabase, aviso.id, { estado: "sin_email", motivo_retencion: null });
 
     // Credenciales: si ya tiene cuenta propia no se toca; si es una provisoria
@@ -318,7 +346,7 @@ async function procesarAviso(supabase, aviso, opts = {}) {
     const nombre = opts.nombre || (await buscarNombre(supabase, aviso.dni));
     const mail = armarEmail({ nombre, dni: fila.dni || aviso.dni, password });
     try {
-      await enviarEmail({ to: email, ...mail, idem: `aviso-${aviso.id}-${aviso.intentos}` });
+      await enviarEmail({ to: email, ...mail, idem: `aviso-${aviso.id}-${aviso.intentos}-${aviso.liberado_en ? Date.parse(aviso.liberado_en) : 0}` });
       await marcar(supabase, aviso.id, {
         estado: "enviado", email, enviado_en: new Date().toISOString(),
         intentos: aviso.intentos + 1, error_detalle: null, motivo_retencion: null,
