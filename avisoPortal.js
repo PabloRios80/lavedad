@@ -8,7 +8,7 @@
 // Modo (variable AVISO_PORTAL_MODO):
 //   apagado     -> no hace nada (default)
 //   simulacion  -> decide y registra qué haría, sin crear claves ni mandar mails
-//   activo      -> crea la clave provisoria y envía el email
+//   activo      -> genera el link de activación personal y envía el email
 // ============================================================================
 const crypto = require("crypto");
 const axios = require("axios");
@@ -241,31 +241,67 @@ async function ultimaFilaCierre(supabase, dni) {
 }
 
 // ── Email ───────────────────────────────────────────────────────────────────
-function armarEmail({ nombre, dni, password }) {
-  const saludo = nombre ? `Hola ${escHtml(nombre)},` : "Hola,";
-  const url = PORTAL_URL();
-  const bloqueClave = password
-    ? `<table role="presentation" style="margin:16px 0;padding:16px;background:#f3f4f6;border-radius:8px;font-size:16px;width:100%">
-         <tr><td style="padding:4px 0;color:#6b7280">Tu usuario es tu DNI:</td></tr>
-         <tr><td style="padding:0 0 12px;font-size:22px;font-weight:bold;font-family:monospace">${escHtml(dni)}</td></tr>
-         <tr><td style="padding:4px 0;color:#6b7280">Tu clave (copiala completa, con las letras y el guion):</td></tr>
-         <tr><td style="padding:0;font-size:24px;font-weight:bold;font-family:monospace;letter-spacing:1px">${escHtml(password)}</td></tr>
-       </table>
-       <p style="font-size:14px">&#128161; <b>Lo más fácil:</b> tocá y mantené la clave para copiarla y pegala en el portal. Si preferís escribirla, el número solo también funciona.</p>
-       <p>Por tu seguridad, al ingresar te recomendamos cambiarla desde el botón <b>"Cambiar Clave"</b>.</p>`
-    : `<p style="margin:16px 0;padding:14px;background:#f3f4f6;border-radius:8px;font-size:16px">
-         Ingresá con tu <b>DNI</b> y la clave que ya tenés. Si no la recordás, escribinos y te generamos una nueva.</p>`;
-  const html = `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#1f2937;line-height:1.5">
-    <h2 style="color:#1e40af">Tu Portal Personal de Salud ya está disponible</h2>
-    <p>${saludo}</p>
-    <p>Tu equipo de salud finalizó tu <b>Día Preventivo IAPOS</b>. Ya podés ver tus resultados y las recomendaciones de tu médico en tu portal personal.</p>
-    ${bloqueClave}
-    <p><a href="${url}" style="display:inline-block;background:#7c3aed;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:bold">Ingresar a mi portal</a></p>
-    <p style="font-size:13px;color:#6b7280">Este mensaje no incluye resultados: tu información de salud solo se muestra al ingresar con tu clave. Si no esperabas este mensaje, ignoralo.</p>
-    <p style="font-size:13px;color:#6b7280">Programa Día Preventivo IAPOS</p></div>`;
-  const text = `${saludo.replace(/&[^;]+;/g, "")}\n\nTu equipo de salud finalizó tu Día Preventivo IAPOS. Ya podés ver tus resultados y recomendaciones en tu portal personal: ${url}\n\n` +
-    (password ? `Tu usuario es tu DNI: ${dni}\nTu clave (copiala completa, con las letras y el guion): ${password}\nSi preferís escribirla, el número solo también funciona.\nTe recomendamos cambiarla al ingresar.\n\n` : `Ingresá con tu DNI y la clave que ya tenés. Si no la recordás, escribinos.\n\n`) +
-    `Este mensaje no incluye resultados. Programa Día Preventivo IAPOS.`;
+const ACTIVACION_DIAS = 7;
+function armarEmail({ nombre, dni, linkActivacion }) {
+  const base = String(PORTAL_URL()).replace(/\/+$/, "");
+  const url = base + "/";
+  const logo = base + "/images/logo_iapos.png";
+  const urlOlvide = base + "/?olvide=1";
+  const WA = "https://wa.me/5493424071702";
+  const MAIL = "diapreventivoiapos@diapreventivo.com";
+  const nom = nombre ? escHtml(nombre) : "";
+  const saludo = nom ? `&iexcl;Felicitaciones, ${nom}!` : "&iexcl;Felicitaciones!";
+
+  const bloqueAcceso = linkActivacion
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px">
+         <tr><td style="padding:18px 20px;font-size:16px;color:#1f2937">
+           <div style="font-size:13px;color:#1e3a8a;font-weight:bold;text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">Activ&aacute; tu acceso</div>
+           Para entrar por primera vez, <b>cre&aacute; tu clave personal</b>: te lleva menos de un minuto.
+           <div style="font-size:14px;color:#4b5563;margin-top:10px">Tu usuario va a ser tu <b>DNI</b> (${escHtml(dni)}). El link es personal, sirve <b>una sola vez</b> y vence a los ${ACTIVACION_DIAS} d&iacute;as.</div>
+         </td></tr></table>`
+    : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px">
+         <tr><td style="padding:18px 20px;font-size:16px;color:#1f2937">
+           Ingres&aacute; con tu <b>DNI</b> y la <b>clave que ya ten&eacute;s</b>.
+           <div style="font-size:14px;color:#4b5563;margin-top:10px">&iquest;No la record&aacute;s? <a href="${urlOlvide}" style="color:#1e40af;font-weight:bold">Ped&iacute; una clave nueva ac&aacute;</a>.</div>
+         </td></tr></table>`;
+  const urlBoton = linkActivacion || url;
+  const textoBoton = linkActivacion ? "Activar mi acceso" : "Ingresar a mi portal";
+
+  const html = `<!DOCTYPE html><html lang="es"><body style="margin:0;padding:0;background:#f3f4f6">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#1f2937;line-height:1.5">
+  <tr><td bgcolor="#1e40af" style="background:#1e40af;background:linear-gradient(90deg,#2563eb,#1e40af);padding:18px 24px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+      <td align="left"><img src="${logo}" alt="IAPOS" height="44" style="display:block;height:44px;border:0"></td>
+      <td align="right" style="color:#ffffff;font-size:16px;font-weight:bold">D&iacute;a Preventivo</td>
+    </tr></table>
+  </td></tr>
+  <tr><td style="padding:28px 28px 8px">
+    <h1 style="margin:0 0 14px;font-size:26px;color:#1e40af">${saludo}</h1>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ecfdf5;border-left:5px solid #10b981;border-radius:6px">
+      <tr><td style="padding:14px 16px;font-size:16px;color:#065f46">
+        <b>Te felicitamos por haberte hecho el D&iacute;a Preventivo.</b> Cuidar tu salud a tiempo es una de las mejores decisiones que pod&eacute;s tomar.
+      </td></tr></table>
+    <p style="font-size:16px;margin:18px 0 0">Tu m&eacute;dico preventivista ya cerr&oacute; tu D&iacute;a Preventivo. En tu <b>Portal Personal de Salud</b> ten&eacute;s disponibles <b>tus resultados y las recomendaciones de tu m&eacute;dico</b>, para consultarlos cuando quieras.</p>
+    ${bloqueAcceso}
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:22px 0"><tr><td bgcolor="#2563eb" style="background:#2563eb;border-radius:8px">
+      <a href="${urlBoton}" style="display:inline-block;padding:14px 28px;color:#ffffff;font-size:16px;font-weight:bold;text-decoration:none">${textoBoton}</a>
+    </td></tr></table>
+  </td></tr>
+  <tr><td style="padding:0 28px 24px">
+    <p style="font-size:13px;color:#6b7280;margin:0 0 10px">&#128274; Este mensaje no incluye resultados: tu informaci&oacute;n de salud solo se muestra al ingresar con tu clave. Si no esper&aacute;bamos este mensaje, ignoralo.</p>
+    <p style="font-size:13px;color:#6b7280;margin:0">&iquest;Necesit&aacute;s ayuda? Escribinos por <a href="${WA}" style="color:#1e40af">WhatsApp</a> o a <a href="mailto:${MAIL}" style="color:#1e40af">${MAIL}</a>.</p>
+  </td></tr>
+  <tr><td bgcolor="#eff6ff" style="background:#eff6ff;padding:14px 28px;font-size:12px;color:#6b7280;text-align:center">Programa D&iacute;a Preventivo IAPOS &middot; Santa Fe</td>
+  </tr>
+</table></td></tr></table></body></html>`;
+
+  const tN = nombre ? `Felicitaciones, ${nombre}!` : "Felicitaciones!";
+  const text = `${tN}\n\nTe felicitamos por haberte hecho el Día Preventivo. Tu médico preventivista ya lo cerró: en tu Portal Personal de Salud tenés disponibles tus resultados y las recomendaciones de tu médico.\n\nPortal: ${url}\n\n` +
+    (linkActivacion
+      ? `Para entrar por primera vez, creá tu clave personal (menos de un minuto). Tu usuario va a ser tu DNI: ${dni}\nActivá tu acceso acá: ${linkActivacion}\nEl link es personal, sirve una sola vez y vence a los ${ACTIVACION_DIAS} días.\n\n`
+      : `Ingresá con tu DNI y la clave que ya tenés. Si no la recordás, pedí una nueva acá: ${urlOlvide}\n\n`) +
+    `Este mensaje no incluye resultados. Ayuda: ${WA} o ${MAIL}\nPrograma Día Preventivo IAPOS.`;
   return { subject: "Tu Portal Personal de Salud ya está disponible - Día Preventivo IAPOS", html, text };
 }
 
@@ -318,33 +354,36 @@ async function procesarAviso(supabase, aviso, opts = {}) {
     const email = EMAIL_RE.test(emailManual) ? emailManual : await buscarEmail(supabase, aviso.dni);
     if (!email) return await marcar(supabase, aviso.id, { estado: "sin_email", motivo_retencion: null });
 
-    // Credenciales: si ya tiene cuenta propia no se toca; si es una provisoria
-    // nuestra que nunca se usó, se regenera (por si un envío anterior falló).
+    // Acceso: quien ya eligió su propia clave solo recibe el recordatorio. Quien no, recibe un
+    // LINK PERSONAL de activación (un solo uso, vence a los 7 días): el mail nunca lleva clave.
     const usuario = normDni(aviso.dni);
     const { data: acc } = await supabase
-      .from("accesos_portal").select("dni,origen,provisoria,ultimo_login").eq("dni", usuario).maybeSingle();
-    const regenerable = acc && acc.provisoria && acc.origen === "cierre_auto" && !acc.ultimo_login;
-
-    let password = null;
-    if (!acc || regenerable) password = `IAPOS-${crypto.randomInt(100000, 1000000)}`;
+      .from("accesos_portal").select("dni,rol,provisoria").eq("dni", usuario).maybeSingle();
+    const necesitaLink = !(acc && !acc.provisoria);
 
     if (modo === "simulacion") {
       return await marcar(supabase, aviso.id, {
         estado: "simulado", email,
-        motivo_retencion: `SIMULACIÓN: enviaría ${password ? "aviso con clave nueva" : "aviso sin clave (ya tiene acceso)"} a ${email}`,
+        motivo_retencion: `SIMULACIÓN: enviaría ${necesitaLink ? "aviso con link de activación" : "aviso sin link (ya tiene acceso)"} a ${email}`,
       });
     }
 
-    if (password) {
-      const { error } = await supabase.from("accesos_portal").upsert(
-        { dni: usuario, password_hash: await bcrypt.hash(password, 10), rol: "user", provisoria: true, origen: "cierre_auto" },
-        { onConflict: "dni" },
-      );
-      if (error) throw new Error("No se pudo guardar la clave: " + error.message);
+    let linkActivacion = null;
+    if (necesitaLink) {
+      const token = crypto.randomBytes(24).toString("base64url");
+      const ahora = new Date().toISOString();
+      await supabase.from("activaciones_portal").update({ vence_en: ahora }).eq("dni", usuario).is("usado_en", null); // anula links previos
+      const { error } = await supabase.from("activaciones_portal").insert({
+        dni: usuario, aviso_id: aviso.id,
+        token_hash: crypto.createHash("sha256").update(token).digest("hex"),
+        vence_en: new Date(Date.now() + ACTIVACION_DIAS * 24 * 3600 * 1000).toISOString(),
+      });
+      if (error) throw new Error("No se pudo crear el link de activación: " + error.message);
+      linkActivacion = `${String(PORTAL_URL()).replace(/\/+$/, "")}/activar.html#t=${token}`;
     }
 
     const nombre = opts.nombre || (await buscarNombre(supabase, aviso.dni));
-    const mail = armarEmail({ nombre, dni: fila.dni || aviso.dni, password });
+    const mail = armarEmail({ nombre, dni: fila.dni || aviso.dni, linkActivacion });
     try {
       await enviarEmail({ to: email, ...mail, idem: `aviso-${aviso.id}-${aviso.intentos}-${aviso.liberado_en ? Date.parse(aviso.liberado_en) : 0}` });
       await marcar(supabase, aviso.id, {
