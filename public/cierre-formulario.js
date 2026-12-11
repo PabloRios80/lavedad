@@ -1003,6 +1003,27 @@ document.addEventListener("DOMContentLoaded", () => {
       icon: "fas fa-comment",
     },
     {
+      // Aviso automático al afiliado: por defecto sale solo; el médico puede pausarlo.
+      name: "Aviso_portal",
+      label: "Acceso al portal del afiliado",
+      type: "select",
+      options: [
+        "Enviar acceso al portal al afiliado",
+        "Pausar para revisión de coordinación",
+      ],
+      defaultValue: "Enviar acceso al portal al afiliado",
+      required: true,
+      icon: "fas fa-envelope-open-text",
+      help: "Sr. profesional: luego de este cierre el afiliado va a recibir el acceso al portal del afiliado, con todas sus recomendaciones y los resultados de sus análisis. Si cree que hay algo sensible o que debe ser revisado antes de enviar esta información, elija \"Pausar para revisión de coordinación\" e indique el motivo: el envío quedará pausado para ser auditado por la coordinación del programa.",
+    },
+    {
+      name: "Motivo_pausa_aviso",
+      label: "Motivo de la pausa (solo si pausa el envío)",
+      type: "textarea",
+      required: false,
+      icon: "fas fa-comment",
+    },
+    {
       name: "Fecha_cierre_DP",
       label: "Fecha Cierre DP",
       type: "date",
@@ -1167,6 +1188,7 @@ document.addEventListener("DOMContentLoaded", () => {
           option.textContent = optionText;
           inputElement.appendChild(option);
         });
+        if (field.defaultValue) inputElement.value = field.defaultValue;
 
         inputElement.addEventListener("change", () =>
           verificarDiscrepanciaEnVivo(inputElement),
@@ -1200,6 +1222,17 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       fieldContainer.appendChild(label);
+
+      // Texto de ayuda bajo la etiqueta (ej. aviso al afiliado)
+      if (field.help) {
+        const ayuda = document.createElement("p");
+        ayuda.className =
+          "text-xs text-gray-600 bg-blue-50 border border-blue-100 rounded p-2 mb-2";
+        ayuda.textContent = window._modoCorreccion
+          ? "Esta es una corrección de un cierre ya enviado: no se genera un aviso nuevo al afiliado."
+          : field.help;
+        fieldContainer.appendChild(ayuda);
+      }
 
       // Alertas contextuales por campo
       const alertasDelCampo = (window._datosPaciente?.alertas || []).filter(
@@ -1695,6 +1728,23 @@ document.addEventListener("DOMContentLoaded", () => {
       alert(
         "Por favor, complete todos los campos obligatorios del formulario.",
       );
+      return;
+    }
+
+    // Si pausa el aviso al afiliado, tiene que decir por qué (lo ve la coordinación).
+    if (
+      /^pausar/i.test(formData["Aviso_portal"] || "") &&
+      (formData["Motivo_pausa_aviso"] || "").length < 10
+    ) {
+      const inputMotivo = document.getElementById("Motivo_pausa_aviso");
+      alert(
+        "Eligió pausar el envío del acceso al afiliado.\n\nIndique el motivo en \"Motivo de la pausa\" (al menos unas palabras) para que la coordinación pueda revisarlo.",
+      );
+      if (inputMotivo) {
+        inputMotivo.classList.add("border-red-500", "ring-red-500");
+        inputMotivo.scrollIntoView({ behavior: "smooth", block: "center" });
+        inputMotivo.focus();
+      }
       return;
     }
 

@@ -1083,8 +1083,17 @@ app.post("/api/cierre/guardar", async (req, res) => {
         console.error("Error al guardar en Supabase:", supabaseError);
       } else {
         console.log("✅ Cierre guardado en Supabase para DNI:", dni);
-        programarAvisoPortal(supabase, { dni, nombre: formData["Nombre"] })
-  .catch((e) => console.error("Aviso portal:", e.message));
+        // Aviso automático de acceso al portal. Si el médico pausó el envío en el
+        // formulario, queda retenido para la coordinación (con su motivo).
+        const pausaAviso = /^pausar/i.test(String(formData["Aviso_portal"] || ""));
+        const pausaMotivo = pausaAviso
+          ? String(formData["Motivo_pausa_aviso"] || "").trim() || "sin motivo indicado"
+          : null;
+        programarAvisoPortal(supabase, {
+          dni,
+          nombre: formData["Nombre"],
+          pausaMotivo,
+        }).catch((e) => console.error("Aviso portal:", e.message));
 
         // Registrar la consulta médica como acción facturable (módulo DP)
         try {

@@ -9,6 +9,16 @@
 //   apagado     -> no hace nada (default)
 //   simulacion  -> decide y registra qué haría, sin crear claves ni mandar mails
 //   activo      -> genera el link de activación personal y envía el email
+//   cola        -> registra los avisos (cierres, pedidos) pero NO envía nada; todo queda
+//                  esperando y sale cuando se pasa a "activo" (útil para el fin de semana)
+//
+// Cola y tope diario:
+//   - Solo se procesan los avisos con autorizado=true (los que crea el cierre del médico
+//     desde ahora, los que carga el administrador como "pedidos de acceso" y los que se
+//     liberan del backlog). Los avisos viejos quedan en espera.
+//   - Se envían como máximo AVISO_MAX_DIARIO mails por día (default 100). Sale primero lo
+//     que tiene prioridad (pedidos de acceso) y después lo más antiguo.
+//   - El médico puede pausar el envío al cerrar: queda retenido para la coordinación.
 // ============================================================================
 const crypto = require("crypto");
 const axios = require("axios");
@@ -25,6 +35,12 @@ const PERMITIDOS = () =>
     .split(",")
     .map((s) => normDni(s))
     .filter(Boolean);
+
+// Tope de mails por día (plan gratuito de Resend = 100).
+const MAX_DIARIO = () => {
+  const n = parseInt(process.env.AVISO_MAX_DIARIO || "100", 10);
+  return Number.isInteger(n) && n > 0 ? n : 100;
+};
 
 const EXCLUIDOS = () =>
   (process.env.AVISO_DNI_EXCLUIDOS || "12884070")
@@ -316,6 +332,19 @@ async function enviarEmail({ to, subject, html, text, idem }) {
   );
 }
 
+// ── Tope diario ─────────────────────────────────────────────────────────────
+async function enviadosHoy(supabase) {
+  const desde = new Date(`${hoyAR()}T00:00:00-03:00`).toISOString();
+  const { count, error } = await supabase
+    .from("avisos_portal").select("id", { count: "exact", head: true })
+    .eq("estado", "enviado").gte("enviado_en", desde);
+  if (error) throw error;
+  return count || 0;
+}
+// Solo se procesa lo autorizado (cierres nuevos, pedidos, backlog liberado) o lo que un
+// administrador liberó a mano. Lo demás espera.
+const esElegible = (a) => a.autorizado === true || !!a.liberado_por;
+
 // ── Proceso de un aviso ─────────────────────────────────────────────────────
 const enProceso = new Set();
 
@@ -326,11 +355,14 @@ async function marcar(supabase, id, campos) {
 
 async function procesarAviso(supabase, aviso, opts = {}) {
   const modo = MODO();
-  if (modo === "apagado" || enProceso.has(aviso.id)) return;
+  if (modo === "apagado" || modo === "cola" || enProceso.has(aviso.id)) return;
   enProceso.add(aviso.id);
   try {
     const permitidos = PERMITIDOS();
-    if (permitidos.length && !permitidos.includes(normDni(aviso.dni))) return; // modo prueba: no tocar
+    // Modo prueba: no se toca nada fuera de la lista, salvo los pedidos con prioridad
+    // (los carga a mano el administrador).
+    if (permitidos.length && !permitidos.includes(normDni(aviso.dni)) && !(aviso.prioridad > 0)) return;
+    if (!esElegible(aviso)) return; // backlog: espera hasta que lo autoricen
     if (EXCLUIDOS().includes(normDni(aviso.dni))) {
       return await marcar(supabase, aviso.id, { estado: "retenido", motivo_retencion: "DNI de prueba (excluido)" });
     }
@@ -367,6 +399,9 @@ async function procesarAviso(supabase, aviso, opts = {}) {
         motivo_retencion: `SIMULACIÓN: enviaría ${necesitaLink ? "aviso con link de activación" : "aviso sin link (ya tiene acceso)"} a ${email}`,
       });
     }
+
+    // Tope diario: si ya se mandaron todos los de hoy, queda pendiente para mañana.
+    if ((await enviadosHoy(supabase)) >= MAX_DIARIO()) return;
 
     let linkActivacion = null;
     if (necesitaLink) {
@@ -406,38 +441,54 @@ async function procesarAviso(supabase, aviso, opts = {}) {
 
 // ── API pública ─────────────────────────────────────────────────────────────
 // Se llama justo después de guardar el cierre. Nunca debe romper el cierre.
-async function programarAvisoPortal(supabase, { dni, nombre }) {
+// pausaMotivo: si el médico pausó el envío al cerrar, el aviso queda retenido para que lo
+// revise la coordinación y no se manda nada.
+async function programarAvisoPortal(supabase, { dni, nombre, pausaMotivo }) {
   if (MODO() === "apagado") return;
   const dniStr = String(dni || "").trim();
   if (!dniStr) return;
+  const fila = { dni: dniStr, cierre_ref: `${normDni(dniStr)}_${hoyAR()}`, autorizado: true };
+  if (pausaMotivo) {
+    fila.estado = "retenido";
+    fila.motivo_retencion = `Pausado por el médico para revisión de coordinación: ${String(pausaMotivo).slice(0, 200)} | lo decide el administrador`;
+  }
   const { data, error } = await supabase
     .from("avisos_portal")
-    .upsert({ dni: dniStr, cierre_ref: `${normDni(dniStr)}_${hoyAR()}` }, { onConflict: "dni,cierre_ref", ignoreDuplicates: true })
+    .upsert(fila, { onConflict: "dni,cierre_ref", ignoreDuplicates: true })
     .select();
   if (error) throw error;
   if (!data || data.length === 0) return; // ya existía un aviso para este cierre
+  if (pausaMotivo) return; // pausado: no se procesa
   await procesarAviso(supabase, data[0], { nombre });
 }
 
-// Barrido periódico: reintenta errores y reevalúa los retenidos "pendientes".
+// Barrido periódico: manda lo que está en cola (con prioridad primero), respeta el tope
+// diario, reintenta errores y reevalúa los retenidos "pendientes".
 async function procesarPendientes(supabase) {
-  if (MODO() === "apagado") return { procesados: 0 };
+  if (MODO() === "apagado" || MODO() === "cola") return { procesados: 0 };
   let n = 0;
-  const permitidos = PERMITIDOS(); // modo prueba: el barrido solo mira estos DNIs
+  const permitidos = PERMITIDOS(); // modo prueba: el barrido solo mira estos DNIs (y los prioritarios)
+  const restante = MAX_DIARIO() - (await enviadosHoy(supabase));
+  if (restante <= 0) return { procesados: 0, tope: true };
+
   let qReint = supabase
-    .from("avisos_portal").select("*").in("estado", ["pendiente", "error"]).lt("intentos", MAX_INTENTOS);
-  if (permitidos.length) qReint = qReint.in("dni", permitidos);
-  const { data: reint } = await qReint.order("actualizado_en", { ascending: true }).limit(25);
+    .from("avisos_portal").select("*").in("estado", ["pendiente", "error"]).lt("intentos", MAX_INTENTOS)
+    .or("autorizado.eq.true,liberado_por.not.is.null");
+  if (permitidos.length) qReint = qReint.or(`dni.in.(${permitidos.join(",")}),prioridad.gt.0`);
+  const { data: reint } = await qReint
+    .order("prioridad", { ascending: false }).order("creado_en", { ascending: true })
+    .limit(Math.min(25, restante));
   for (const a of reint || []) { await procesarAviso(supabase, a); n++; }
 
   const desde = new Date(Date.now() - 45 * 24 * 3600 * 1000).toISOString();
   let qRet = supabase
     .from("avisos_portal").select("*").eq("estado", "retenido").ilike("motivo_retencion", "%PENDIENTE:%")
+    .or("autorizado.eq.true,liberado_por.not.is.null")
     .gte("creado_en", desde);
-  if (permitidos.length) qRet = qRet.in("dni", permitidos);
+  if (permitidos.length) qRet = qRet.or(`dni.in.(${permitidos.join(",")}),prioridad.gt.0`);
   const { data: ret } = await qRet.order("actualizado_en", { ascending: true }).limit(25);
   for (const a of ret || []) { await procesarAviso(supabase, a); n++; }
   return { procesados: n };
 }
 
-module.exports = { programarAvisoPortal, procesarPendientes, evaluarCierre, armarEmail };
+module.exports = { programarAvisoPortal, procesarPendientes, evaluarCierre, armarEmail, enviadosHoy };
