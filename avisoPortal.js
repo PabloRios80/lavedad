@@ -107,8 +107,9 @@ const HALLAZGOS = [
 const GRUPOS_ESTUDIOS = {
   infecciosos: ["vih", "hepatitis_b", "hepatitis_c", "its", "vdrl", "chagas"],
   oncologico: ["cancer_cervico_pap", "cancer_mama_mamografia", "cancer_mama_eco_mamaria", "cancer_colon_colonoscopia", "prostata_psa"],
-  tamizaje: ["cancer_cervico_hpv", "somf"],
-  otros: ["erc", "osteoporosis", "aneurisma_aorta"],
+  tamizaje: [],
+  // SOMF positivo NO retiene (criterio de coordinación, dic 2026): el mail es solo el aviso de acceso.
+  otros: ["erc", "osteoporosis", "aneurisma_aorta", "somf", "cancer_cervico_hpv"],
 };
 const GRUPOS_RETENIDOS = () =>
   (process.env.AVISO_RETENER_GRUPOS || "infecciosos,oncologico,tamizaje")
@@ -159,7 +160,9 @@ function evaluarCierre(f, excepciones = []) {
   }
 
   // 2) Hallazgo patológico sin indicación escrita por el médico.
+  //    (SOMF queda afuera: la colonoscopía se sugiere después del cierre.)
   for (const [campo, obsCampo, nombre] of HALLAZGOS) {
+    if (campo === "somf" || campo === "cancer_cervico_hpv") continue;
     if (esPositivo(f[campo]) && norm(f[obsCampo]).length < 10) {
       manual.push(`${nombre} patológico sin indicación del médico`);
     }
@@ -180,6 +183,8 @@ function evaluarCierre(f, excepciones = []) {
   // 4) Estudios pendientes -> se reevalúa solo.
   for (const [campo, , nombre] of todos) {
     // Pendiente con excepción aprobada por Coordinación = no se hizo a propósito: no retiene.
+    // La colonoscopía no se pide para el cierre (es posterior): pendiente no retiene.
+    if (["cancer_colon_colonoscopia", "cancer_cervico_pap", "cancer_mama_eco_mamaria"].includes(campo)) continue;
     if (esPendiente(f[campo]) && !tieneExcepcion(campo)) reevaluable.push(`${nombre} pendiente`);
   }
 
